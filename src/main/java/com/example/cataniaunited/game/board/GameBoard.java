@@ -206,7 +206,7 @@ public class GameBoard {
                     throw new NoAdjacentRoadException();
                 }
             } else {
-                if (!checkRequiredSpace(road)){ // In a setup round check for game breaking placements
+                if (!isValidSetupPlacement(road)){ // In a setup round check for game breaking placements
                     throw new SpacingRuleViolationException();
                 }
             }
@@ -223,7 +223,7 @@ public class GameBoard {
         }
     }
 
-    private boolean checkRequiredSpace(Road road){
+    private boolean isValidSetupPlacement(Road road){
         return road.getBuildingSites().stream()
                 .filter(b->b.getBuildingOwner() == null)
                 .anyMatch(
