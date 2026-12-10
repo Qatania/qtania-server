@@ -495,6 +495,51 @@ class GameBoardTest {
     }
 
     @Test
+    void placeRoadInSetupRoundShouldThrowIfBothEndsAreNextToABuilding() throws GameException {
+        GameBoard gameBoard = new GameBoard(2);
+        Player opponent = new Player("Player1");
+        Player roadBuilder = new Player("Player2");
+        Road road = gameBoard.roadList.get(0);
+
+        for (BuildingSite end : road.getBuildingSites()) {
+            placeSettlementNextToEnd(gameBoard, road, end, opponent);
+        }
+        // Both ends are empty, but neither can take a settlement
+        assertTrue(road.getBuildingSites().stream().allMatch(b -> b.getBuildingOwner() == null));
+
+        var buildRequest = new BuildRequest(roadBuilder, PlayerColor.BLUE, road.getId(), true, 2);
+        assertThrows(SpacingRuleViolationException.class, () -> gameBoard.placeRoad(buildRequest));
+        assertNull(road.getOwner());
+        assertNull(road.getColor());
+        assertEquals(0, gameBoard.getPlayerStructureCount(roadBuilder.getUniqueId(), Road.class));
+    }
+
+    @ParameterizedTest
+    @ValueSource(ints = {0, 1})
+    void placeRoadInSetupRoundShouldSucceedIfOnlyOneEndIsNextToABuilding(int blockedEndIndex) throws GameException {
+        GameBoard gameBoard = new GameBoard(2);
+        Player opponent = new Player("Player1");
+        Player roadBuilder = new Player("Player2");
+        Road road = gameBoard.roadList.get(0);
+        BuildingSite blockedEnd = road.getBuildingSites().get(blockedEndIndex);
+        BuildingSite freeEnd = road.getNeighbour(blockedEnd);
+
+        placeSettlementNextToEnd(gameBoard, road, blockedEnd, opponent);
+
+        gameBoard.placeRoad(new BuildRequest(roadBuilder, PlayerColor.BLUE, road.getId(), true, 2));
+        assertEquals(roadBuilder, road.getOwner());
+
+        gameBoard.placeSettlement(new BuildRequest(roadBuilder, PlayerColor.BLUE, freeEnd.getId(), true, 2));
+        assertEquals(roadBuilder, freeEnd.getBuildingOwner());
+    }
+
+    private void placeSettlementNextToEnd(GameBoard gameBoard, Road road, BuildingSite end, Player owner) throws GameException {
+        Road connectingRoad = end.getRoads().stream().filter(r -> !r.equals(road)).findFirst().orElseThrow();
+        gameBoard.placeRoad(new BuildRequest(owner, PlayerColor.LIGHT_ORANGE, connectingRoad.getId(), true, 2));
+        connectingRoad.getNeighbour(end).setBuilding(new Settlement(owner, PlayerColor.LIGHT_ORANGE));
+    }
+
+    @Test
     void placeRoadOutsideSetupRoundShouldNotApplySetupSpaceCheck() throws GameException {
         GameBoard gameBoard = new GameBoard(2);
         Player player = new Player("Player1");

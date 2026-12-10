@@ -224,7 +224,13 @@ public class GameBoard {
     }
 
     private boolean checkRequiredSpace(Road road){
-        return road.getBuildingSites().stream().allMatch(b -> b.getBuildingOwner() == null);
+        return road.getBuildingSites().stream()
+                .filter(b->b.getBuildingOwner() == null)
+                .anyMatch(
+                        b -> b.getNeighbours().stream().allMatch(
+                                p -> p.getBuildingOwner() == null
+                        )
+                );
     }
 
     private boolean hasAdjacentRoads(Road road, Player player) {
