@@ -4,9 +4,11 @@ import com.example.cataniaunited.dto.LobbyInfo;
 import com.example.cataniaunited.dto.MessageDTO;
 import com.example.cataniaunited.dto.MessageType;
 import com.example.cataniaunited.exception.GameException;
+import com.example.cataniaunited.game.BuildRequest;
 import com.example.cataniaunited.game.GameService;
 import com.example.cataniaunited.game.board.BuildingSite;
 import com.example.cataniaunited.game.board.GameBoard;
+import com.example.cataniaunited.game.board.Road;
 import com.example.cataniaunited.game.board.tile_list_builder.TileType;
 import com.example.cataniaunited.game.buildings.City;
 import com.example.cataniaunited.game.buildings.Settlement;
@@ -50,6 +52,7 @@ import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.junit.jupiter.api.Assertions.fail;
@@ -894,6 +897,69 @@ class GameWebSocketTest {
         verify(playerService, times(2)).getPlayerById(player2);
         verify(gameMessageHandler).getGameBoardInformation(lobbyId);
         verify(gameService, times(2)).getGameboardByLobbyId(lobbyId);
+    }
+
+    @Test
+    void testPlacementOfRoadInSetupRoundNextToBuildingIsRejected() throws Exception {
+        String player1 = "Player1";
+        String player2 = "Player2";
+
+        Player realPlayer1 = new Player(player1);
+        Player realPlayer2 = new Player(player2);
+        doReturn(realPlayer2).when(playerService).getPlayerById(player2);
+
+        String lobbyId = lobbyService.createLobby(player1);
+        lobbyService.joinLobbyByCode(lobbyId, player2);
+        Lobby lobby = lobbyService.getLobbyById(lobbyId);
+        lobby.setActivePlayer(player2);
+        assertEquals(0, lobbyService.getRoundsPlayed(lobbyId), "Must be run in setup round");
+
+        GameBoard gameBoard = gameService.createGameboard(lobbyId);
+        doReturn(gameBoard).when(gameService).getGameboardByLobbyId(lobbyId);
+
+        // Player1 already placed their setup road and settlement
+        Road player1Road = gameBoard.getRoadList().get(0);
+        gameBoard.placeRoad(new BuildRequest(realPlayer1, PlayerColor.LIGHT_ORANGE, player1Road.getId(), true, 1));
+        BuildingSite occupiedSite = player1Road.getBuildingSites().get(0);
+        occupiedSite.setBuilding(new Settlement(realPlayer1, PlayerColor.LIGHT_ORANGE));
+
+        // Player2 tries to place their setup road touching Player1's settlement
+        Road blockedRoad = occupiedSite.getRoads().stream().filter(r -> r != player1Road).findFirst().orElseThrow();
+        ObjectNode payload = objectMapper.createObjectNode().put("roadId", blockedRoad.getId());
+        MessageDTO placeRoadMessageDTO = new MessageDTO(MessageType.PLACE_ROAD, player2, lobbyId, payload);
+
+        List<MessageDTO> errorMessages = new CopyOnWriteArrayList<>();
+        List<MessageDTO> roadMessages = new CopyOnWriteArrayList<>();
+        CountDownLatch errorLatch = new CountDownLatch(1);
+
+        var webSocketClientConnection = BasicWebSocketConnector.create()
+                .baseUri(serverUri)
+                .path("/game")
+                .onTextMessage((connection, message) -> {
+                    try {
+                        MessageDTO dto = objectMapper.readValue(message, MessageDTO.class);
+                        if (dto.getType() == MessageType.ERROR) {
+                            errorMessages.add(dto);
+                            errorLatch.countDown();
+                        } else if (dto.getType() == MessageType.PLACE_ROAD) {
+                            roadMessages.add(dto);
+                        }
+                    } catch (JsonProcessingException e) {
+                        fail("Failed to parse message: " + message, e);
+                    }
+                }).connectAndAwait();
+
+        webSocketClientConnection.sendTextAndAwait(objectMapper.writeValueAsString(placeRoadMessageDTO));
+
+        assertTrue(errorLatch.await(5, TimeUnit.SECONDS), "Did not receive ERROR response in time.");
+        assertEquals(1, errorMessages.size());
+        assertEquals("Too close to another settlement or city", errorMessages.get(0).getMessageNode("error").asText());
+        assertTrue(roadMessages.isEmpty(), "No PLACE_ROAD broadcast expected for a rejected road");
+
+        assertNull(blockedRoad.getOwner());
+        assertEquals(0, gameBoard.getPlayerStructureCount(player2, Road.class));
+        verify(gameService).placeRoad(lobbyId, player2, blockedRoad.getId());
+        verify(gameMessageHandler, never()).getGameBoardInformation(lobbyId);
     }
 
     @Test

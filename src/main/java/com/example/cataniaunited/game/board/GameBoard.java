@@ -4,6 +4,7 @@ import com.example.cataniaunited.exception.GameException;
 import com.example.cataniaunited.exception.ui.BuildableLimitReachedException;
 import com.example.cataniaunited.exception.ui.InsufficientResourcesException;
 import com.example.cataniaunited.exception.ui.NoAdjacentRoadException;
+import com.example.cataniaunited.exception.ui.SpacingRuleViolationException;
 import com.example.cataniaunited.game.BuildRequest;
 import com.example.cataniaunited.game.Buildable;
 import com.example.cataniaunited.game.board.ports.Port;
@@ -204,6 +205,10 @@ public class GameBoard {
                 if (!hasAdjacentRoads(road, player)) {
                     throw new NoAdjacentRoadException();
                 }
+            } else {
+                if (!checkRequiredSpace(road)){ // In a setup round check for game breaking placements
+                    throw new SpacingRuleViolationException();
+                }
             }
             checkBuildableCount(player.getUniqueId(), road);
             logger.debugf("Placing road: playerId = %s, roadId = %s", player.getUniqueId(), roadId);
@@ -216,6 +221,10 @@ public class GameBoard {
         } catch (IndexOutOfBoundsException e) {
             throw new GameException("Road not found: id = %s", buildRequest.positionId());
         }
+    }
+
+    private boolean checkRequiredSpace(Road road){
+        return road.getBuildingSites().stream().allMatch(b -> b.getBuildingOwner() == null);
     }
 
     private boolean hasAdjacentRoads(Road road, Player player) {
