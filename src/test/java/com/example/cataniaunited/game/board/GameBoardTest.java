@@ -4,6 +4,7 @@ import com.example.cataniaunited.exception.GameException;
 import com.example.cataniaunited.exception.ui.BuildableLimitReachedException;
 import com.example.cataniaunited.exception.ui.InsufficientResourcesException;
 import com.example.cataniaunited.exception.ui.NoAdjacentRoadException;
+import com.example.cataniaunited.exception.ui.SpacingRuleViolationException;
 import com.example.cataniaunited.game.BuildRequest;
 import com.example.cataniaunited.game.board.ports.Port;
 import com.example.cataniaunited.game.board.tile_list_builder.Tile;
@@ -20,6 +21,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.Arguments;
 import org.junit.jupiter.params.provider.MethodSource;
+import org.junit.jupiter.params.provider.ValueSource;
 
 import java.util.List;
 import java.util.stream.Stream;
@@ -28,6 +30,7 @@ import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.junit.jupiter.api.Assertions.fail;
@@ -433,6 +436,128 @@ class GameBoardTest {
         var buildRequest = new BuildRequest(player, PlayerColor.LIGHT_ORANGE, road.getId());
         GameException ge = assertThrows(NoAdjacentRoadException.class, () -> gameBoard.placeRoad(buildRequest));
         assertEquals("No adjacent roads found", ge.getMessage());
+    }
+
+    @Test
+    void placeRoadInSetupRoundShouldSucceedIfBothEndsAreEmpty() throws GameException {
+        GameBoard gameBoard = new GameBoard(2);
+        Player player = new Player("Player1");
+        Road road = gameBoard.roadList.get(0);
+        assertTrue(road.getBuildingSites().stream().allMatch(b -> b.getBuildingOwner() == null));
+
+        gameBoard.placeRoad(new BuildRequest(player, PlayerColor.LIGHT_ORANGE, road.getId(), true, 2));
+
+        assertEquals(player, road.getOwner());
+        assertEquals(PlayerColor.LIGHT_ORANGE, road.getColor());
+        assertEquals(1, gameBoard.getPlayerStructureCount(player.getUniqueId(), Road.class));
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {true, false})
+    void placeRoadInSetupRoundShouldThrowIfAnEndHasABuilding(boolean buildingOwnedBySamePlayer) throws GameException {
+        GameBoard gameBoard = new GameBoard(2);
+        Player settlementOwner = new Player("Player1");
+        Player roadBuilder = buildingOwnedBySamePlayer ? settlementOwner : new Player("Player2");
+
+        Road ownedRoad = gameBoard.roadList.get(0);
+        gameBoard.placeRoad(new BuildRequest(settlementOwner, PlayerColor.LIGHT_ORANGE, ownedRoad.getId(), true, 2));
+        BuildingSite occupiedSite = ownedRoad.getBuildingSites().get(0);
+        occupiedSite.setBuilding(new Settlement(settlementOwner, PlayerColor.LIGHT_ORANGE));
+
+        Road blockedRoad = occupiedSite.getRoads().stream().filter(r -> r != ownedRoad).findFirst().orElseThrow();
+        long roadCountBefore = gameBoard.getPlayerStructureCount(roadBuilder.getUniqueId(), Road.class);
+        var buildRequest = new BuildRequest(roadBuilder, PlayerColor.BLUE, blockedRoad.getId(), true, 2);
+
+        GameException ge = assertThrows(SpacingRuleViolationException.class, () -> gameBoard.placeRoad(buildRequest));
+        assertEquals("Too close to another settlement or city", ge.getMessage());
+        assertNull(blockedRoad.getOwner());
+        assertNull(blockedRoad.getColor());
+        assertEquals(roadCountBefore, gameBoard.getPlayerStructureCount(roadBuilder.getUniqueId(), Road.class));
+    }
+
+    @Test
+    void placeRoadInSetupRoundShouldThrowIfEndHasCity() throws GameException {
+        GameBoard gameBoard = new GameBoard(2);
+        Player owner = new Player("Player1");
+        Player roadBuilder = new Player("Player2");
+
+        Road ownedRoad = gameBoard.roadList.get(0);
+        gameBoard.placeRoad(new BuildRequest(owner, PlayerColor.LIGHT_ORANGE, ownedRoad.getId(), true, 2));
+        BuildingSite occupiedSite = ownedRoad.getBuildingSites().get(1);
+        occupiedSite.setBuilding(new Settlement(owner, PlayerColor.LIGHT_ORANGE));
+        occupiedSite.setBuilding(new City(owner, PlayerColor.LIGHT_ORANGE));
+
+        Road blockedRoad = occupiedSite.getRoads().stream().filter(r -> r != ownedRoad).findFirst().orElseThrow();
+        var buildRequest = new BuildRequest(roadBuilder, PlayerColor.BLUE, blockedRoad.getId(), true, 2);
+
+        assertThrows(SpacingRuleViolationException.class, () -> gameBoard.placeRoad(buildRequest));
+        assertNull(blockedRoad.getOwner());
+    }
+
+    @Test
+    void placeRoadInSetupRoundShouldThrowIfBothEndsAreNextToABuilding() throws GameException {
+        GameBoard gameBoard = new GameBoard(2);
+        Player opponent = new Player("Player1");
+        Player roadBuilder = new Player("Player2");
+        Road road = gameBoard.roadList.get(0);
+
+        for (BuildingSite end : road.getBuildingSites()) {
+            placeSettlementNextToEnd(gameBoard, road, end, opponent);
+        }
+        // Both ends are empty, but neither can take a settlement
+        assertTrue(road.getBuildingSites().stream().allMatch(b -> b.getBuildingOwner() == null));
+
+        var buildRequest = new BuildRequest(roadBuilder, PlayerColor.BLUE, road.getId(), true, 2);
+        assertThrows(SpacingRuleViolationException.class, () -> gameBoard.placeRoad(buildRequest));
+        assertNull(road.getOwner());
+        assertNull(road.getColor());
+        assertEquals(0, gameBoard.getPlayerStructureCount(roadBuilder.getUniqueId(), Road.class));
+    }
+
+    @ParameterizedTest
+    @ValueSource(ints = {0, 1})
+    void placeRoadInSetupRoundShouldSucceedIfOnlyOneEndIsNextToABuilding(int blockedEndIndex) throws GameException {
+        GameBoard gameBoard = new GameBoard(2);
+        Player opponent = new Player("Player1");
+        Player roadBuilder = new Player("Player2");
+        Road road = gameBoard.roadList.get(0);
+        BuildingSite blockedEnd = road.getBuildingSites().get(blockedEndIndex);
+        BuildingSite freeEnd = road.getNeighbour(blockedEnd);
+
+        placeSettlementNextToEnd(gameBoard, road, blockedEnd, opponent);
+
+        gameBoard.placeRoad(new BuildRequest(roadBuilder, PlayerColor.BLUE, road.getId(), true, 2));
+        assertEquals(roadBuilder, road.getOwner());
+
+        gameBoard.placeSettlement(new BuildRequest(roadBuilder, PlayerColor.BLUE, freeEnd.getId(), true, 2));
+        assertEquals(roadBuilder, freeEnd.getBuildingOwner());
+    }
+
+    private void placeSettlementNextToEnd(GameBoard gameBoard, Road road, BuildingSite end, Player owner) throws GameException {
+        Road connectingRoad = end.getRoads().stream().filter(r -> !r.equals(road)).findFirst().orElseThrow();
+        gameBoard.placeRoad(new BuildRequest(owner, PlayerColor.LIGHT_ORANGE, connectingRoad.getId(), true, 2));
+        connectingRoad.getNeighbour(end).setBuilding(new Settlement(owner, PlayerColor.LIGHT_ORANGE));
+    }
+
+    @Test
+    void placeRoadOutsideSetupRoundShouldNotApplySetupSpaceCheck() throws GameException {
+        GameBoard gameBoard = new GameBoard(2);
+        Player player = new Player("Player1");
+
+        Road firstRoad = gameBoard.roadList.get(0);
+        gameBoard.placeRoad(new BuildRequest(player, PlayerColor.LIGHT_ORANGE, firstRoad.getId(), true, 2));
+        BuildingSite settlementSite = firstRoad.getBuildingSites().get(0);
+        settlementSite.setBuilding(new Settlement(player, PlayerColor.LIGHT_ORANGE));
+
+        // Same road would be rejected in the setup round, but is allowed in a regular round
+        Road nextRoad = settlementSite.getRoads().stream().filter(r -> r != firstRoad).findFirst().orElseThrow();
+        player.receiveResource(TileType.WOOD, 1);
+        player.receiveResource(TileType.CLAY, 1);
+
+        assertDoesNotThrow(() -> gameBoard.placeRoad(new BuildRequest(player, PlayerColor.LIGHT_ORANGE, nextRoad.getId())));
+        assertEquals(player, nextRoad.getOwner());
+        assertEquals(0, player.getResourceCount(TileType.WOOD));
+        assertEquals(0, player.getResourceCount(TileType.CLAY));
     }
 
     @Test
